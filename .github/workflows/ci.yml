@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pipeline:
+    name: Python tests, tiny training run, ONNX export, C++ parity check
+    runs-on: ubuntu-latest
+    env:
+      ORT_VERSION: 1.20.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python package (CPU-only PyTorch)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+
+      - name: Unit tests
+        run: pytest -q
+
+      - name: Train a tiny model on synthetic data and export it
+        run: |
+          python scripts/make_synthetic_dataset.py --out data/synthetic --train 40 --test 4
+          python scripts/train.py --data data/synthetic/train --out runs/ci --epochs 3 --batch 8 --hidden 32 --workers 0
+          python scripts/evaluate.py --ckpt runs/ci/best.pt --data data/synthetic/test --out runs/ci/results
+          python scripts/export_onnx.py --ckpt runs/ci/best.pt --out runs/ci/model/denoiser.onnx
+
+      - name: Download ONNX Runtime
+        run: |
+          curl -sSL -o ort.tgz https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz
+          tar xzf ort.tgz
+
+      - name: Build C++ inference
+        run: |
+          cmake -S cpp -B cpp/build -DONNXRUNTIME_ROOT=$PWD/onnxruntime-linux-x64-${ORT_VERSION} -DNAD_MODEL_DIR=$PWD/runs/ci/model
+          cmake --build cpp/build --parallel
+
+      - name: C++ output matches Python
+        run: ctest --test-dir cpp/build --output-on-failure
+
+      - name: C++ real-time benchmark
+        run: |
+          f=$(ls data/synthetic/test/noisy/*.wav | head -1)
+          ./cpp/build/nad_enhance runs/ci/model/denoiser.onnx "$f" enhanced.wav --block 128
