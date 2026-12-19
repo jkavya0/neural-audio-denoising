@@ -19,12 +19,13 @@ def compute_stft(audio, n_fft=512, hop_length=128):
     return stft_matrix
 
 
-def compute_istft(stft_matrix, hop_length=128):
+def compute_istft(stft_matrix, hop_length=128, length=None):
     """Reconstruct audio from its complex STFT."""
     return librosa.istft(
         stft_matrix,
         hop_length=hop_length,
-        window="hann"
+        window="hann",
+        length=length
     )
 
 
