@@ -1,174 +1,160 @@
-# Neural Audio Denoising
+# Real-Time Neural Speech Denoising (PyTorch → ONNX → C++)
 
-A speech enhancement system that combines **Digital Signal Processing (DSP)** and **Deep Learning** to suppress background noise in speech recordings.
+[![CI](https://github.com/jkavya0/neural-audio-denoising/actions/workflows/ci.yml/badge.svg)](https://github.com/jkavya0/neural-audio-denoising/actions/workflows/ci.yml)
 
-The project explores the complete workflow of developing a neural-network-based audio denoising system, from audio preprocessing and spectral-mask estimation to model deployment and C++ inference.
+A causal GRU network that suppresses background noise in speech, trained in PyTorch on
+VoiceBank+DEMAND, exported to ONNX and run **frame by frame in C++** with ONNX Runtime.
+The C++ side reuses the streaming STFT engine from
+[realtime-audio-dsp](https://github.com/jkavya0/realtime-audio-dsp), and a parity test
+checks that it produces the same output as Python, sample by sample.
 
-## Project Overview
+```
+noisy audio ──► STFT (512 / 256, √Hann) ──► |X| ──► GRU mask net ──► mask × X ──► inverse STFT ──► enhanced audio
+                    ▲                                    ▲   │
+                    │                                    └───┘ hidden state carried to the next frame
+          rtdsp::StftProcessor (C++)                 ONNX Runtime (C++)
+```
 
-The objective is to develop a system that takes a noisy speech recording and produces an enhanced speech signal using a convolutional neural network (CNN).
+## Results
 
-The system operates in the time-frequency domain. Audio is transformed into a magnitude spectrogram using the Short-Time Fourier Transform (STFT). A neural network estimates a spectral mask, which is applied to the noisy signal to suppress noise while preserving speech characteristics.
+> **Pending:** the table below is filled in after the full training run on VoiceBank+DEMAND
+> (824 test recordings).
 
-The project combines Python-based model development with DSP processing and C++ inference.
+| Method | PESQ (WB) | STOI | SI-SDR (dB) |
+|---|---|---|---|
+| Noisy input | – | – | – |
+| Wiener filter ([realtime-audio-dsp](https://github.com/jkavya0/realtime-audio-dsp)) | – | – | – |
+| GRU mask (this project) | – | – | – |
 
-## System Architecture
+**Real-time performance (C++, measured with `nad_enhance`):**
 
-The denoising pipeline consists of five stages:
+| | |
+|---|---|
+| Model size | 264k parameters, 1 MB (float32) |
+| Algorithmic latency | 32 ms (one 512-sample frame at 16 kHz) |
+| Model call per frame | ~27 µs (a new frame arrives every 16 ms) |
+| CPU load | ~0.2 % of one core, 128-sample blocks |
+| C++ vs. Python output | max difference < 1e-7, for block sizes 1 to 1024 |
 
-1. **Noisy Speech Input** – Load a noisy WAV recording.
-2. **DSP Preprocessing** – Perform framing, STFT, magnitude-spectrum extraction and normalization.
-3. **Neural Network Inference** – Train a CNN in PyTorch, export the model to ONNX and perform inference using C++.
-4. **DSP Postprocessing** – Apply the estimated spectral mask, perform inverse STFT and overlap-add reconstruction.
-5. **Enhanced Speech Output** – Generate the denoised WAV recording.
+## How it works
 
-## Technical Approach
+A detailed explanation of every step is in **[docs/WALKTHROUGH.md](docs/WALKTHROUGH.md)**. In short:
 
-### 1. Audio Processing
+1. **STFT**: 512-sample frames (32 ms), 256 hop, square-root Hann window. The Python STFT
+   cuts frames exactly like the C++ streaming processor does, so the model sees the same input
+   in training and in deployment.
+2. **Features**: log power per bin, normalised with per-bin training statistics. The statistics
+   are stored inside the model, so the ONNX file takes plain magnitudes.
+3. **Model**: Linear → 2-layer GRU (128 units) → Linear → sigmoid, giving one gain per
+   frequency bin. The GRU only looks at past frames (causal), so it can run in real time.
+4. **Training**: loss on power-law compressed magnitudes of the enhanced vs. clean spectrum,
+   Adam, 2 s random segments, best checkpoint by validation loss.
+5. **ONNX export**: the GRU hidden state becomes an explicit input/output
+   (`magnitude, state_in → mask, state_out`), so a stateless ONNX model can run as a
+   recurrent network one frame at a time.
+6. **C++ inference**: `NeuralDenoiser` derives from `rtdsp::StftProcessor` and runs the
+   model once per frame. Tensors are bound to preallocated buffers (no allocation per frame),
+   and the state is fed back each frame.
 
-- Load and process WAV audio recordings.
-- Convert stereo audio to mono.
-- Resample audio to a target sampling rate.
-- Apply windowing and STFT to obtain time-frequency representations.
-- Extract magnitude spectra and normalize the input features.
-- Reconstruct audio using inverse STFT.
+## Project structure
 
-### 2. Dataset and Training Data Preparation
+```
+src/denoiser/          Python package
+  config.py              STFT settings shared by everything
+  stft.py                STFT / inverse STFT matching the C++ framing
+  model.py               GRUMaskNet and the streaming wrapper for export
+  data.py                paired dataset, feature statistics
+  loss.py                compressed magnitude loss
+  enhance.py             offline, streaming and ONNX Runtime inference
+  metrics.py             PESQ, STOI, SI-SDR
+scripts/
+  extract_dataset.py     VoiceBank+DEMAND parquet → WAV pairs
+  train.py               training
+  evaluate.py            test-set metrics, optional baseline comparison
+  export_onnx.py         ONNX export + PyTorch/ONNX check + C++ reference files
+  enhance_file.py        denoise one WAV in Python
+  run_wiener_baseline.sh classical baseline over the test set
+  make_synthetic_dataset.py  tiny synthetic data for tests / CI
+cpp/
+  include/neural_denoiser.hpp, src/neural_denoiser.cpp   streaming inference
+  apps/nad_enhance.cpp   command-line tool with timing
+  tests/test_parity.cpp  C++ vs. Python comparison
+tests/                 pytest suite
+docs/WALKTHROUGH.md    explanation of every step
+```
 
-The system uses the **VoiceBank + DEMAND** dataset, containing paired clean and noisy speech recordings.
+## Reproducing
 
-- Training set: 11,572 paired recordings.
-- Test set: 824 paired recordings.
-- Sampling rate: 16 kHz.
-- Dataset license: CC BY 4.0.
+### 1. Python setup
 
-The dataset is available from [Hugging Face – VoiceBank-DEMAND-16k](https://huggingface.co/datasets/JacobLinCool/VoiceBank-DEMAND-16k).
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # or the CUDA build
+pip install -e ".[dev,data]"
+pytest -q
+```
 
-Download the dataset:
+### 2. Data
 
 ```bash
 pip install huggingface_hub
-
-hf download JacobLinCool/VoiceBank-DEMAND-16k \
-    --repo-type dataset \
-    --local-dir data/dataset/parquet
+hf download JacobLinCool/VoiceBank-DEMAND-16k --repo-type dataset --local-dir data/parquet
+python scripts/extract_dataset.py --parquet data/parquet/data --out data/voicebank
 ```
 
-Extract the audio recordings:
+### 3. Train, evaluate, export
 
 ```bash
-python -m python.extract_dataset
+python scripts/train.py --data data/voicebank/train --out runs/gru --epochs 30
+python scripts/evaluate.py --ckpt runs/gru/best.pt --data data/voicebank/test --out results
+python scripts/export_onnx.py --ckpt runs/gru/best.pt --out models/denoiser.onnx
 ```
 
-Validate the extracted dataset:
+To include the classical baseline, build realtime-audio-dsp, then:
 
 ```bash
-python -m python.validate_dataset
+scripts/run_wiener_baseline.sh /path/to/rtdsp_denoise data/voicebank/test/noisy results/wiener
+python scripts/evaluate.py --ckpt runs/gru/best.pt --data data/voicebank/test --out results --baseline results/wiener
 ```
 
-### 3. Neural Network
+### 4. C++
 
-A convolutional neural network (CNN) is used to estimate a spectral mask from the normalized noisy magnitude spectrogram.
-
-The model is developed and trained using PyTorch. The estimated mask is used to suppress noise in the time-frequency representation while retaining the phase information of the noisy input.
-
-### 4. DSP Postprocessing
-
-The estimated spectral mask is applied to the complex STFT representation of the noisy signal. The enhanced signal is then reconstructed using inverse STFT and overlap-add processing.
-
-### 5. Model Deployment
-
-The deployment workflow uses ONNX to export the trained PyTorch model and C++ for model inference. This provides a path from Python-based model development to a standalone inference implementation.
-
-## Signal Processing Configuration
-
-| Parameter | Configuration |
-|---|---|
-| Sampling rate | 16 kHz |
-| FFT size | 512 |
-| Hop length | 128 samples |
-| Window | Hann |
-| Training segment length | 2 seconds |
-| STFT representation | Complex spectrum |
-| Neural network input | Normalized magnitude spectrogram |
-| Neural network output | Estimated spectral mask |
-
-## Technologies
-
-- **Programming:** Python, C++17
-- **DSP:** NumPy, SciPy, Librosa, SoundFile
-- **Deep Learning:** PyTorch, TorchAudio
-- **Model Deployment:** ONNX, ONNX Runtime
-- **Build System:** CMake
-- **Visualization:** Matplotlib
-- **Testing:** Pytest
-
-## Installation
-
-Clone the repository:
+Download an ONNX Runtime release package (e.g. `onnxruntime-linux-x64-1.20.1.tgz` from
+[GitHub releases](https://github.com/microsoft/onnxruntime/releases)) and extract it.
 
 ```bash
-git clone https://github.com/jkavya0/neural-audio-denoising.git
-cd neural-audio-denoising
+cmake -S cpp -B cpp/build -DONNXRUNTIME_ROOT=/path/to/onnxruntime-linux-x64-1.20.1
+cmake --build cpp/build --parallel
+ctest --test-dir cpp/build --output-on-failure          # C++ output vs. Python reference
+./cpp/build/nad_enhance models/denoiser.onnx noisy.wav enhanced.wav --block 128
 ```
 
-Create and activate a virtual environment:
+## Tests
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
+- **Python (pytest):** STFT perfect reconstruction and framing identical to the C++ processor,
+  causality of the model, frame-by-frame inference equal to full-sequence inference, feature
+  statistics, loss, SI-SDR, checkpoint save/load, ONNX Runtime vs. PyTorch.
+- **C++ (CTest):** streaming output matches the Python reference at block sizes 1, 64, 128,
+  333 and 1024.
+- **CI:** runs the tests, trains a tiny model on synthetic data, exports it, builds the C++
+  inference against ONNX Runtime and runs the parity check and a benchmark.
 
-Install dependencies:
+## Limitations and next steps
 
-```bash
-pip install -r requirements.txt
-```
+- **Magnitude-only masking** keeps the noisy phase and can't amplify, which limits quality at
+  low SNR. Complex-valued masks or phase-aware models would go further.
+- **32 ms latency** comes from the frame length. Shorter frames or asymmetric windows would
+  reduce it at some cost in frequency resolution.
+- **int8 quantisation** and measuring on an embedded target (e.g. Cortex-M7 with TFLite Micro
+  or CMSIS-NN) would be the step towards hearing aids or headsets.
+- Training data is VoiceBank+DEMAND only; more noise types and reverberation would improve
+  robustness on real recordings.
 
-## Running the Project
+## References
 
-Generate test audio:
-
-```bash
-python -m python.generate_test_audio
-```
-
-Run the STFT test:
-
-```bash
-python -m python.test_stft
-```
-
-Visualize the audio:
-
-```bash
-python -m python.visualize_audio
-```
-
-Run the CNN model test:
-
-```bash
-python -m python.models.test_model
-```
-
-## Key Learning Outcomes
-
-This project provides practical experience in:
-
-- Digital signal processing for speech enhancement.
-- Time-frequency analysis using STFT and inverse STFT.
-- Audio framing, windowing and overlap-add reconstruction.
-- Spectral-mask estimation for noise suppression.
-- Preparing paired audio datasets for supervised learning.
-- Building and training convolutional neural networks using PyTorch.
-- Evaluating speech enhancement performance.
-- Deploying neural networks using ONNX.
-- Integrating deep-learning inference into C++ applications.
-- Developing and validating an end-to-end audio processing pipeline.
-
-## Development Environment
-
-- Ubuntu 22.04 LTS (WSL2)
-- Python 3.10
-- C++17
-- CMake
+- C. Valentini-Botinhao et al., "Investigating RNN-based speech enhancement methods for
+  noise-robust Text-to-Speech", SSW 2016 (VoiceBank+DEMAND)
+- J.-M. Valin, "A Hybrid DSP/Deep Learning Approach to Real-Time Full-Band Speech
+  Enhancement" (RNNoise), MMSP 2018
+- K. Cho et al., "Learning Phrase Representations using RNN Encoder-Decoder" (GRU), 2014
+- ITU-T P.862.2 (wideband PESQ); C. Taal et al., STOI, 2011

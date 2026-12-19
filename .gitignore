@@ -2,29 +2,20 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-
-# Virtual environment
 .venv/
+.pytest_cache/
 
-# Audio datasets and generated audio
-data/**/*.wav
+# Data and training output (large, reproducible)
+data/
+runs/
 
-# Model checkpoints
-models/*.pth
-models/*.pt
-models/*.onnx
-
-# Build files
+# C++ build
+cpp/build/
 build/
 cmake-build-*/
+onnxruntime-*/
 
-# IDE
+# IDE / OS
 .vscode/
 .idea/
-
-# OS
 .DS_Store
-
-# Local datasets and training artifacts
-/data/
-/models/
