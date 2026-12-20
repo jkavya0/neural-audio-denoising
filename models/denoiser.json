@@ -1,0 +1,9 @@
+{
+  "sample_rate": 16000,
+  "n_fft": 512,
+  "hop": 256,
+  "num_bins": 257,
+  "hidden": 128,
+  "layers": 2,
+  "window": "sqrt_hann_periodic"
+}
