@@ -132,9 +132,19 @@ The table compares three things: the noisy input (the starting point), the class
 filter from realtime-audio-dsp (`scripts/run_wiener_baseline.sh`), and this model. The
 comparison with a DSP baseline shows what the neural network actually adds.
 
-Reference points from the literature on the same test set: noisy input PESQ ≈ 1.97, classical
-Wiener ≈ 2.2, small recurrent models ≈ 2.4–2.7, large state-of-the-art models > 3.3. A small,
-causal, magnitude-only model is expected at the lower end of the neural range.
+Results on the 824 test recordings:
+
+| Method | PESQ | STOI | SI-SDR |
+|---|---|---|---|
+| Noisy input | 1.97 | 0.921 | 8.4 dB |
+| Wiener filter (realtime-audio-dsp) | 2.43 | 0.910 | 15.5 dB |
+| CNN, version 1 (offline) | 2.43 | 0.909 | – |
+| GRU (this version) | 2.68 | 0.935 | 17.1 dB |
+
+For context: large state-of-the-art models reach PESQ above 3.3 on this test set, but they are
+non-causal or far bigger. For a small causal model that runs at 0.5 % CPU, 2.68 is a good result.
+The Wiener filter scoring as well as the CNN in PESQ shows that a well-tuned DSP baseline is
+hard to beat. That's exactly why it belongs in the comparison.
 
 ---
 
@@ -190,8 +200,8 @@ Real-time details:
 and compares with `reference/expected.wav` from Python. A difference below 1e-4 means
 framing, windowing, state handling and mask application are all identical.
 
-**Performance:** one model call takes about 25–30 µs on a server CPU (measured with
-`nad_enhance`), while a new frame arrives every 16 ms, so the CPU load is about 0.2 % of one core.
+**Performance:** one model call takes about 35 µs on a laptop CPU (measured with
+`nad_enhance`), while a new frame arrives every 16 ms, so the CPU load is about 0.5 % of one core.
 
 ---
 
@@ -199,8 +209,13 @@ framing, windowing, state handling and mask application are all identical.
 
 **Why not just use the Wiener filter?** It needs a noise estimate, which assumes the noise
 changes slowly. Non-stationary noise (babble, clatter, traffic) breaks that assumption. A
-learned model has seen many noise types and can react within a frame. Compare the numbers in
-the README.
+learned model has seen many noise types and can react within a frame. In the results, the
+GRU gains 0.25 PESQ over the Wiener filter and is the only method that improves STOI.
+
+**Why did you replace the CNN?** It wasn't causal: each 3×3 convolution looks one frame into
+the future, and stacking four of them needs several future frames, so it could only process
+complete files. It also only matched the Wiener filter. The GRU is causal by design, runs frame
+by frame with a state, and scored better on every metric.
 
 **What limits quality here?** Magnitude-only masking keeps the noisy phase, which caps quality
 at low SNR. The mask can't exceed 1, so it can't restore suppressed speech. The model is small

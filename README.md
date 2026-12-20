@@ -17,24 +17,44 @@ noisy audio ──► STFT (512 / 256, √Hann) ──► |X| ──► GRU mask
 
 ## Results
 
-> **Pending:** the table below is filled in after the full training run on VoiceBank+DEMAND
-> (824 test recordings).
+Evaluated on the full VoiceBank+DEMAND test set (824 recordings, speakers and noise types not
+seen in training).
 
-| Method | PESQ (WB) | STOI | SI-SDR (dB) |
-|---|---|---|---|
-| Noisy input | – | – | – |
-| Wiener filter ([realtime-audio-dsp](https://github.com/jkavya0/realtime-audio-dsp)) | – | – | – |
-| GRU mask (this project) | – | – | – |
+| Method | Runs in real time | PESQ (WB) | STOI | SI-SDR (dB) |
+|---|---|---|---|---|
+| Noisy input | – | 1.97 | 0.921 | 8.4 |
+| Wiener filter ([realtime-audio-dsp](https://github.com/jkavya0/realtime-audio-dsp)) | yes | 2.43 | 0.910 | 15.5 |
+| CNN mask, version 1 ([`v1-cnn`](https://github.com/jkavya0/neural-audio-denoising/tree/v1-cnn)) | no | 2.43 | 0.909 | – |
+| **Causal GRU mask (this version)** | **yes** | **2.68** | **0.935** | **17.1** |
 
-**Real-time performance (C++, measured with `nad_enhance`):**
+- The GRU improves quality (PESQ +0.71 over the noisy input) and is the only method here that
+  also improves **intelligibility** (STOI). The Wiener filter and the CNN both reduce it slightly.
+- The first version of this project used a 2D CNN over the whole spectrogram. It needs all
+  frames of a recording at once, so it can't run in real time, and it only matched the
+  classical Wiener filter. Redesigning it as a causal GRU fixed both. See
+  [Version 1](#version-1-cnn) below.
+- Full numbers: [docs/results/metrics.md](docs/results/metrics.md),
+  training log: [docs/results/history.csv](docs/results/history.csv).
+
+![Spectrograms: noisy, enhanced, clean](docs/images/spectrogram_example.png)
+
+Audio examples (noisy / enhanced / clean):
+[p232_003 noisy](docs/audio/p232_003_noisy.wav) · [enhanced](docs/audio/p232_003_enhanced.wav) · [clean](docs/audio/p232_003_clean.wav),
+[p232_002 noisy](docs/audio/p232_002_noisy.wav) · [enhanced](docs/audio/p232_002_enhanced.wav) · [clean](docs/audio/p232_002_clean.wav)
+
+**Training:** 30 epochs on CPU, about one minute per epoch. Best validation loss at epoch 28.
+
+![Training curve](docs/images/training_curve.png)
+
+**Real-time performance** (C++, `nad_enhance`, laptop CPU, one thread):
 
 | | |
 |---|---|
-| Model size | 264k parameters, 1 MB (float32) |
+| Model size | 264k parameters, 1 MB ONNX file ([models/denoiser.onnx](models/denoiser.onnx)) |
 | Algorithmic latency | 32 ms (one 512-sample frame at 16 kHz) |
-| Model call per frame | ~27 µs (a new frame arrives every 16 ms) |
-| CPU load | ~0.2 % of one core, 128-sample blocks |
-| C++ vs. Python output | max difference < 1e-7, for block sizes 1 to 1024 |
+| Model call per frame | 35 µs, while a new frame arrives every 16 ms |
+| CPU load | 0.5 % of one core with 128-sample blocks, no deadline misses |
+| C++ vs. Python output | max difference 3.5e-7, identical for block sizes 1 to 1024 |
 
 ## How it works
 
@@ -74,6 +94,7 @@ scripts/
   export_onnx.py         ONNX export + PyTorch/ONNX check + C++ reference files
   enhance_file.py        denoise one WAV in Python
   run_wiener_baseline.sh classical baseline over the test set
+  plot_results.py        training curve and spectrogram figures
   make_synthetic_dataset.py  tiny synthetic data for tests / CI
 cpp/
   include/neural_denoiser.hpp, src/neural_denoiser.cpp   streaming inference
@@ -81,6 +102,8 @@ cpp/
   tests/test_parity.cpp  C++ vs. Python comparison
 tests/                 pytest suite
 docs/WALKTHROUGH.md    explanation of every step
+docs/results, docs/audio, docs/images   metrics, examples, figures
+models/denoiser.onnx   trained model, plus reference files for the C++ test
 ```
 
 ## Reproducing
@@ -138,6 +161,20 @@ ctest --test-dir cpp/build --output-on-failure          # C++ output vs. Python 
   333 and 1024.
 - **CI:** runs the tests, trains a tiny model on synthetic data, exports it, builds the C++
   inference against ONNX Runtime and runs the parity check and a benchmark.
+
+## Version 1 (CNN)
+
+The first version (branch [`v1-cnn`](https://github.com/jkavya0/neural-audio-denoising/tree/v1-cnn))
+used a 4-layer 2D CNN on normalised magnitude spectrograms, trained with an MSE loss against a
+clipped clean/noisy magnitude-ratio mask. On the same test set it reached PESQ 2.43 and an SNR improvement of 6.8 dB,
+but STOI dropped slightly (0.921 → 0.909).
+
+Two problems led to this redesign:
+- **Not causal.** Every 3×3 convolution looks at the previous *and the next* frame, so the
+  network needs future audio. It could only run on complete files, not on a live stream.
+- **Framing mismatch.** Training used librosa's centred STFT (hop 128), while a streaming
+  C++ implementation naturally frames the signal differently. Version 2 defines the framing
+  once and uses it in Python and C++.
 
 ## Limitations and next steps
 
