@@ -1,7 +1,5 @@
 # Real-Time Neural Speech Denoising
 
-[![CI](https://github.com/jkavya0/neural-audio-denoising/actions/workflows/ci.yml/badge.svg)](https://github.com/jkavya0/neural-audio-denoising/actions/workflows/ci.yml)
-
 This project removes background noise from speech using a small recurrent neural network.
 I trained the model in PyTorch on the VoiceBank+DEMAND dataset, exported it to ONNX and
 wrote a C++ program that runs it frame by frame on a live audio stream, the way it would run
