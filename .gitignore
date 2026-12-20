@@ -8,9 +8,11 @@ __pycache__/
 # Data and training output (large, reproducible)
 data/
 runs/
-results*/
+/results*/
 models/checkpoints/
 *.pth
+/enhanced.wav
+models/denoising_model.onnx
 *.pt
 
 # ONNX Runtime package
