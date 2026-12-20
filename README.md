@@ -208,13 +208,9 @@ The Python code is in `src/denoiser`, the scripts for training and evaluation in
 the C++ inference in `cpp`. More detail on the theory and design decisions is in
 [docs/technical_notes.md](docs/technical_notes.md).
 
-## What I would try next
+## Limitations
 
-- **Phase:** keeping the noisy phase limits quality at low SNR. A complex mask, which also
-  corrects the phase, would be the next step.
-- **Latency:** 32 ms is fine for calls but too much for hearing aids. Shorter frames, or a
-  long analysis window combined with a short synthesis window, would bring it down.
-- **Embedded target:** quantise the model to int8 and run it on a microcontroller or DSP,
-  then check how much quality is lost.
-- **Data:** add reverberation and more noise types, and test on real recordings rather than
-  only VoiceBank+DEMAND.
+- The model only changes the magnitude and keeps the noisy phase, which limits quality at low SNR.
+- The 32 ms latency is fine for calls, but too high for hearing aids.
+- It was trained and tested only on VoiceBank+DEMAND, so performance on real recordings with
+  reverberation is not measured yet.
